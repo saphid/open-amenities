@@ -24,3 +24,9 @@ it('does not reject a valid 3km result because the surrounding shared cell has o
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify({elements:[...data.elements,...outside]}))));
   const result=await new OsmProvider(store,config).nearby(center);expect(result.places).toHaveLength(1);
 });
+
+it('falls back to the next configured Overpass mirror when the first fails',async()=>{
+  const fetcher=vi.fn().mockResolvedValueOnce(new Response('busy',{status:504})).mockResolvedValue(new Response(JSON.stringify(data)));vi.stubGlobal('fetch',fetcher);
+  const result=await new OsmProvider(store,{...config,overpass:'https://a.example/api, https://b.example/api'}).nearby(center);
+  expect(result.places).toHaveLength(1);expect(fetcher.mock.calls.map(c=>c[0])).toEqual(['https://a.example/api','https://b.example/api']);
+});

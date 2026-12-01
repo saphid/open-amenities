@@ -38,11 +38,20 @@ export class OsmProvider implements Provider {
         const around=`(around:4000,${cell.lat},${cell.lon})`;
         const selectors=['[amenity=toilets]','[amenity=drinking_water]','[man_made=water_tap][drinking_water=yes]','[amenity=water_point][drinking_water=yes]','[amenity=fountain][drinking_water=yes]','[natural=spring][drinking_water=yes]','["drinking_water:refill"=yes]'];
         const query=`[out:json][timeout:20];(${selectors.map(s=>`nwr${s}${around};`).join('')});out meta center;`;
-        const data=await this.getJson(this.config.overpass,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({data:query}).toString()});
         const schema=z.object({elements:z.array(z.object({type:z.enum(['node','way','relation']),id:z.number().int().positive(),lat:z.number().optional(),lon:z.number().optional(),center:z.object({lat:z.number(),lon:z.number()}).optional(),timestamp:z.string().optional(),tags:z.record(z.string(),z.string()).optional()})).max(10000),remark:z.string().optional()});
-        const parsed=schema.parse(data);
-        // Overpass can return HTTP 200 with a timeout and partial elements.
-        if(parsed.remark)throw new ProviderError('The map source returned incomplete results. Try again later.');
+        // OVERPASS_URL may list comma-separated mirrors; public instances fail intermittently, so try each in order.
+        const endpoints=this.config.overpass.split(',').map(u=>u.trim()).filter(Boolean);
+        let parsed:z.infer<typeof schema>|undefined;let lastError:unknown;
+        for(const endpoint of endpoints){
+          try{
+            const data=await this.getJson(endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({data:query}).toString()});
+            const candidate=schema.parse(data);
+            // Overpass can return HTTP 200 with a timeout and partial elements.
+            if(candidate.remark)throw new ProviderError('The map source returned incomplete results. Try again later.');
+            parsed=candidate;break;
+          }catch(e){lastError=e;}
+        }
+        if(!parsed)throw lastError ?? new ProviderError('The map source is unavailable. Please try again later.');
         const places=[...new Map(parsed.elements.flatMap(e=>normalize(e as OsmElement)).filter(p=>distanceMeters(cell,p)<=4000).map(p=>[p.id,p])).values()];
         const result:SearchResult={places,evidence:{},fetchedAt:new Date().toISOString(),center:cell,stale:false,attribution:'© OpenStreetMap contributors · ODbL 1.0'};
         this.store.cache(key,result);return result;
