@@ -31,6 +31,6 @@ export function normalize(e: OsmElement): Facility[] {
     changingTable:yesNo(t.changing_table ?? t['toilets:changing_table']),genderNeutral:yesNo(t.unisex ?? t['toilets:unisex']),
     bottle:yesNo(t.bottle),key,hours,aroundTheClock:hours === '24/7' && !restricted && (!t.seasonal || t.seasonal === 'no') && !t['opening_hours:conditional'],
     description:t.description ?? t['toilets:description'] ?? null, operator:t.operator ?? null,
-    sourceUrl:`https://www.openstreetmap.org/${e.type}/${e.id}`,
+    source:'osm', sourceUrl:`https://www.openstreetmap.org/${e.type}/${e.id}`,
     sourceCheckedAt:checkedDate(t['check_date:opening_hours'] ?? t.check_date ?? t['survey:date']), sourceEditedAt:e.timestamp ?? null }];
 }

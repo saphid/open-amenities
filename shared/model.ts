@@ -9,12 +9,16 @@ export interface Facility extends Point {
   genderNeutral: Known; bottle: Known; key: string | null;
   hours: string | null; aroundTheClock: boolean;
   description: string | null; operator: string | null;
+  /** Provenance. Absent means OpenStreetMap (older saved snapshots predate this field). */
+  source?: 'osm' | 'actgov';
   sourceUrl: string; sourceCheckedAt: string | null; sourceEditedAt: string | null;
 }
 export interface Evidence { type: ReportType; observedOn: string; reviewedAt: string; expiresAt: string }
 export interface SearchResult {
   places: Facility[]; evidence: Record<string, Evidence[]>;
   fetchedAt: string; stale: boolean; center: Point; attribution: string;
+  /** Supplementary sources that could not be loaded for this response. */
+  notices?: string[];
 }
 export interface Filters {
   kind: 'all' | Kind; free: boolean; wheelchair: boolean;
@@ -28,8 +32,9 @@ export const reportLabels: Record<ReportType, string> = {
   'not-drinkable': 'Water marked unsafe / do not drink',
   'access-changed': 'Access conditions changed', missing: 'Could not find it', details: 'A detail needs correcting',
 };
+export const facilityIdPattern=/^((node|way|relation)\/[1-9]\d*|actgov\/[A-Z0-9]{1,20}):(toilet|water)$/;
 export const reportSchema = z.object({
-  requestId: z.uuid(), facilityId: z.string().regex(/^(node|way|relation)\/[1-9]\d*:(toilet|water)$/),
+  requestId: z.uuid(), facilityId: z.string().regex(facilityIdPattern),
   type: z.enum(reportTypes), observedOn: z.iso.date(), note: z.string().trim().max(400), website: z.string().max(0),
 }).strict();
 const coordinate = z.union([z.number(), z.string().trim().min(1).transform(Number)]).pipe(z.number().finite());
@@ -58,12 +63,12 @@ export function historicalWaterWarning(items:Evidence[] = [],stale=false):Eviden
 }
 const knownSchema=z.enum(['yes','no','unknown']);
 const facilitySchema:z.ZodType<Facility>=pointSchema.extend({
-  id:z.string().regex(/^(node|way|relation)\/[1-9]\d*:(toilet|water)$/),kind:z.enum(['toilet','water']),name:z.string(),
+  id:z.string().regex(facilityIdPattern),kind:z.enum(['toilet','water']),name:z.string(),
   access:z.enum(['public','restricted','unknown']),accessNote:z.string(),fee:knownSchema,
   wheelchair:z.enum(['yes','no','unknown','limited']),changingTable:knownSchema,genderNeutral:knownSchema,bottle:knownSchema,
   key:z.string().nullable(),hours:z.string().nullable(),aroundTheClock:z.boolean(),description:z.string().nullable(),operator:z.string().nullable(),
-  sourceUrl:z.string().regex(/^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/[1-9]\d*$/),sourceCheckedAt:z.string().nullable(),sourceEditedAt:z.string().nullable(),
+  source:z.enum(['osm','actgov']).optional(),sourceUrl:z.string().regex(/^https:\/\/(www\.openstreetmap\.org\/(node|way|relation)\/[1-9]\d*|www\.data\.act\.gov\.au\/resource\/[a-z0-9]{4}-[a-z0-9]{4}\.json\?asset_id=[A-Z0-9]{1,20})$/),sourceCheckedAt:z.string().nullable(),sourceEditedAt:z.string().nullable(),
 });
 const evidenceSchema=z.object({type:z.enum(reportTypes),observedOn:z.string(),reviewedAt:z.string(),expiresAt:z.string()});
-export const searchResultSchema:z.ZodType<SearchResult>=z.object({places:z.array(facilitySchema).max(2000),evidence:z.record(z.string(),z.array(evidenceSchema).max(8)),center:pointSchema,fetchedAt:z.string(),stale:z.boolean(),attribution:z.string()});
+export const searchResultSchema:z.ZodType<SearchResult>=z.object({places:z.array(facilitySchema).max(2000),evidence:z.record(z.string(),z.array(evidenceSchema).max(8)),center:pointSchema,fetchedAt:z.string(),stale:z.boolean(),attribution:z.string(),notices:z.array(z.string().max(300)).max(5).optional()});
 export const suggestionsSchema=z.object({results:z.array(pointSchema.extend({name:z.string()})).max(10)});

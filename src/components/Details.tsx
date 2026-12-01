@@ -33,9 +33,9 @@ export function Details({place,evidence,onClose,onReport,reportsEnabled,stale}:{
     <h3>What has been checked?</h3>
     {observations.length>0?<ul className="observations">{observations.map((o,i)=><li key={i}><strong>{reportLabels[o.type]}</strong><span>Visited {safeDate(o.observedOn)} · moderator reviewed</span></li>)}</ul>:<p className="muted">No recent, reviewed community observations.</p>}
     <p className="small muted">Community observations expire after 14 days. Conflicting observations stay visible; a working report does not cancel a warning.</p>
-    <dl className="provenance"><div><dt>Source survey / check date</dt><dd>{safeDate(place.sourceCheckedAt)}</dd></div><div><dt>Last OpenStreetMap edit</dt><dd>{safeDate(place.sourceEditedAt)}</dd></div></dl>
+    <dl className="provenance"><div><dt>Source survey / check date</dt><dd>{safeDate(place.sourceCheckedAt)}</dd></div><div><dt>{place.source==='actgov'?'Last ACT Government record edit':'Last OpenStreetMap edit'}</dt><dd>{safeDate(place.sourceEditedAt)}</dd></div></dl>
     <p className="small muted">An edit is not an on-site visit. A source check date may relate to only part of this record.</p>
     <div className="correction-actions">{reportsEnabled?<button className="secondary" onClick={onReport}><Flag size={16}/>Report what you found</button>:<p className="small muted">In-app reports are not open yet. You can suggest a correction at the source.</p>}
-      <a href={place.sourceUrl} target="_blank" rel="noreferrer">View or correct on OpenStreetMap<ExternalLink size={14}/></a></div>
+      <a href={place.sourceUrl} target="_blank" rel="noreferrer">{place.source==='actgov'?'View ACT Government open data record':'View or correct on OpenStreetMap'}<ExternalLink size={14}/></a></div>
   </section>;
 }

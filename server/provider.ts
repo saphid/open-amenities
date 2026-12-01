@@ -3,35 +3,68 @@ import type { Point, SearchResult, Facility } from '../shared/model.ts';
 import { distanceMeters } from '../shared/model.ts';
 import { normalize, type OsmElement } from './normalize.ts';
 import type { SourceStore } from '../shared/source-store.ts';
+import { ACT_ATTRIBUTION, fetchActPlaces, inActBounds } from './actgov.ts';
 export class ProviderError extends Error { constructor(message:string, public status=503){super(message);} }
 export interface PlaceSuggestion extends Point { name:string }
 export interface Provider { nearby(point:Point):Promise<SearchResult>; search(query:string):Promise<PlaceSuggestion[]> }
 const TTL=15*60*1000, STALE=7*86400000;
+// Government asset registers change monthly at most; keep them longer than OSM.
+const EXTRA_TTL=86400000, EXTRA_STALE=30*86400000;
+/** Points from a supplementary source within this distance of an OSM point of the same kind are treated as duplicates. */
+export const DEDUPE_METERS=25;
+export function dedupeAgainst(primary:Facility[],extra:Facility[],meters=DEDUPE_METERS):Facility[] {
+  return extra.filter(e=>!primary.some(p=>p.kind===e.kind && distanceMeters(p,e)<=meters));
+}
 export function cacheCenter(point:Point):Point { return {lat:Math.round(point.lat*100)/100,lon:Math.round(point.lon*100)/100}; }
 export class OsmProvider implements Provider {
   private inFlight=new Map<string,Promise<SearchResult>>();
+  private extraInFlight=new Map<string,Promise<Facility[]>>();
   private overpassBusy=false;
   private geocodeBusy=false;
   private nextGeocode=0;
-  constructor(private store:SourceStore, private config:{overpass:string;geocoder:string;userAgent:string;geocodingEnabled:boolean;claimGeocode?:()=>boolean}){}
+  constructor(private store:SourceStore, private config:{overpass:string;geocoder:string;userAgent:string;geocodingEnabled:boolean;claimGeocode?:()=>boolean;actGov?:boolean}){}
   async nearby(point:Point):Promise<SearchResult> {
     // Share a ~1km grid-cell cache. Query 4km to contain every 3km search in the cell.
     // Results and distances are projected back to the caller's rounded (~100m) center.
     const center={lat:Math.round(point.lat*1000)/1000,lon:Math.round(point.lon*1000)/1000};
     const cell=cacheCenter(center);
+    const [osm,extra]=await Promise.all([this.osmCell(cell),this.extraPlaces(cell)]);
+    // Cells cached before provenance labels existed have no source field; they are all OSM.
+    const osmPlaces=osm.places.map(p=>p.source?p:{...p,source:'osm' as const});
+    const merged=[...osmPlaces,...dedupeAgainst(osmPlaces,extra.places)];
+    const places=merged.filter(p=>distanceMeters(center,p)<=3000);
+    if(places.length>2000)throw new ProviderError('This area has too many results. Try a nearby location.');
+    this.store.remember(places); // Cache hits must remain reportable after place-table eviction.
+    const attribution=places.some(p=>p.source==='actgov') ? `${osm.attribution} · ${ACT_ATTRIBUTION}` : osm.attribution;
+    return {...osm,places,center,attribution,...(extra.notices.length?{notices:extra.notices}:{}),evidence:this.store.evidence(places.map(p=>p.id))};
+  }
+  /** Supplementary official sources. Failures never hide OSM results; they add a notice instead. */
+  private async extraPlaces(cell:Point):Promise<{places:Facility[];notices:string[]}> {
+    if(this.config.actGov===false || !inActBounds(cell))return {places:[],notices:[]};
+    const key=`act:v1:${cell.lat},${cell.lon}`;
+    const cached=this.store.cached<Facility[]>(key,EXTRA_TTL);
+    if(cached)return {places:cached.value,notices:[]};
+    let request=this.extraInFlight.get(key);
+    if(!request){
+      request=fetchActPlaces(cell,4000,url=>this.getJson(url)).then(places=>{this.store.cache(key,places);return places;}).finally(()=>this.extraInFlight.delete(key));
+      this.extraInFlight.set(key,request);
+    }
+    try{return {places:await request,notices:[]};}
+    catch{
+      const stale=this.store.cached<Facility[]>(key,EXTRA_STALE);
+      if(stale)return {places:stale.value,notices:['ACT Government data is from an older saved copy because the source is unavailable.']};
+      return {places:[],notices:['ACT Government data could not be loaded. Showing OpenStreetMap only.']};
+    }
+  }
+  /** OSM results for a shared ~1km cell (4km query radius). The stale flag is set when served from an expired cache. */
+  private async osmCell(cell:Point):Promise<SearchResult> {
     const key=`near:v2:${cell.lat},${cell.lon}`;
-    const withEvidence=(result:SearchResult,stale=false):SearchResult=>{
-      const places=result.places.filter(p=>distanceMeters(center,p)<=3000);
-      if(places.length>2000)throw new ProviderError('This area has too many results. Try a nearby location.');
-      this.store.remember(places); // Cache hits must remain reportable after place-table eviction.
-      return {...result,places,center,stale,evidence:this.store.evidence(places.map(p=>p.id))};
-    };
     const cached=this.store.cached<SearchResult>(key,TTL);
-    if(cached) return withEvidence(cached.value);
+    if(cached) return {...cached.value,stale:false};
     const existing=this.inFlight.get(key);
-    if(existing) return existing.then(r=>withEvidence(r,r.stale));
+    if(existing) return existing;
     const stale=this.store.cached<SearchResult>(key,STALE);
-    if(this.overpassBusy){if(stale)return withEvidence(stale.value,true);throw new ProviderError('Another area is loading. Please try again in a moment.',429);}
+    if(this.overpassBusy){if(stale)return {...stale.value,stale:true};throw new ProviderError('Another area is loading. Please try again in a moment.',429);}
     const request=(async()=>{
       this.overpassBusy=true;
       try {
@@ -58,7 +91,7 @@ export class OsmProvider implements Provider {
       } catch(e){if(stale)return {...stale.value,stale:true};if(e instanceof ProviderError)throw e;throw new ProviderError('The map source is unavailable. Please try again later.');}
       finally{this.overpassBusy=false;this.inFlight.delete(key);}
     })();
-    this.inFlight.set(key,request);return request.then(r=>withEvidence(r,r.stale));
+    this.inFlight.set(key,request);return request;
   }
   async search(query:string):Promise<PlaceSuggestion[]> {
     if(!this.config.geocodingEnabled)throw new ProviderError('Place-name search is not configured. Use coordinates or your location instead.',503);
