@@ -25,3 +25,25 @@ it('uses an index for per-place approved evidence lookups',()=>{
   const plan=store.db.prepare("EXPLAIN QUERY PLAN SELECT type FROM reports WHERE facilityId=? AND status='approved' AND observedOn>=?").all(place.id,'2026-01-01');
   expect(JSON.stringify(plan)).toContain('reports_lookup');
 });
+
+it('evicts only excess places and preserves earlier rows on timestamp ties',()=>{
+  store.db.exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<19999)
+    INSERT INTO places SELECT i,'{}',1 FROM ids`);
+  const count=()=>store.db.prepare('SELECT count(*) AS n FROM places').get()?.n;
+  store.remember([place]);
+  expect(count()).toBe(20000);
+  expect(store.place('19999')).toEqual({});
+  const fresh={...place,id:'fresh'};
+  store.remember([fresh,{...fresh,name:'Updated'}]);
+  expect(count()).toBe(20000);
+  expect(store.place('fresh')?.name).toBe('Updated');
+  expect(store.place('19999')).toBeNull();
+  expect(store.place('19998')).toEqual({});
+  expect(store.place(place.id)).toEqual(place);
+});
+
+it('can scan the oldest places first without sorting the entire table',()=>{
+  const plan=store.db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM places ORDER BY seen ASC, rowid DESC LIMIT 1').all();
+  expect(JSON.stringify(plan)).toContain('COVERING INDEX places_seen');
+  expect(JSON.stringify(plan)).not.toContain('TEMP B-TREE');
+});
