@@ -11,6 +11,7 @@ export class Store {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, value TEXT NOT NULL, seen INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS places_seen ON places(seen DESC);
       CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, requestId TEXT UNIQUE NOT NULL, facilityId TEXT NOT NULL, type TEXT NOT NULL, observedOn TEXT NOT NULL, note TEXT NOT NULL, createdAt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', reviewedAt TEXT, reason TEXT);
       CREATE INDEX IF NOT EXISTS reports_lookup ON reports(facilityId,status,observedOn);
       CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY, reportId TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, createdAt TEXT NOT NULL);
@@ -29,7 +30,11 @@ export class Store {
     this.db.exec('BEGIN');
     try { for (const p of places) stmt.run(p.id,JSON.stringify(p),Date.now()); this.db.exec('COMMIT'); }
     catch(e){this.db.exec('ROLLBACK');throw e;}
-    this.db.exec('DELETE FROM places WHERE id NOT IN (SELECT id FROM places ORDER BY seen DESC LIMIT 20000)');
+    // Evict the oldest entries first, retaining earlier rowids on timestamp ties.
+    this.db.exec(`DELETE FROM places WHERE rowid IN (
+      SELECT rowid FROM places ORDER BY seen ASC, rowid DESC
+      LIMIT max(0, (SELECT count(*) FROM places) - 20000)
+    )`);
   }
   place(id:string):Facility | null {
     const row=this.db.prepare('SELECT value FROM places WHERE id=?').get(id) as {value:string}|undefined;
